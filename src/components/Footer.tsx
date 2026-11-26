@@ -17,6 +17,9 @@ const SORT_LABELS: Record<AppState["sortBy"], string> = {
 
 export function Footer({ state }: FooterProps) {
   const sortLabel = SORT_LABELS[state.sortBy];
+  const activeWorktree = state.selectedWorktree
+    ? state.worktrees.find((w) => w.path === state.selectedWorktree)?.name ?? state.selectedWorktree
+    : null;
 
   if (state.filterActive) {
     return (
@@ -70,10 +73,18 @@ export function Footer({ state }: FooterProps) {
           <Text bold>t</Text> {state.treeView ? "flat" : "tree"}
         </Text>
         <Text dimColor>
+          <Text bold>w</Text> worktree
+        </Text>
+        <Text dimColor>
           <Text bold>/</Text> filter
         </Text>
       </Box>
       <Box>
+        {activeWorktree ? (
+          <Text color="magenta">
+            wt:{activeWorktree}{"  "}
+          </Text>
+        ) : null}
         {state.filterText ? (
           <Text dimColor color="yellow">
             filtered: &quot;{state.filterText}&quot;{"  "}

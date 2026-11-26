@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { AppState, AgentEvent, TreeItem, TeamData, InboxMessage } from "../types.js";
 import { getSortedAgentList, getTreeItems, formatTokens, formatElapsed, renderSparkline, peakRate } from "../store.js";
 import { calculateCost, formatCost, computeCacheMetrics, getContextWindow, renderBar } from "../pricing.js";
+import { matchAgentWorktree } from "./worktreeManager.js";
 
 interface DetailPanelProps {
   state: AppState;
@@ -272,6 +273,7 @@ export function DetailPanel({ state, height, width }: DetailPanelProps) {
   // Sparkline
   const sparkline = renderSparkline(agent.tokenSnapshots);
   const peak = peakRate(agent.tokenSnapshots);
+  const matchedWorktree = matchAgentWorktree(agent, state.worktrees);
 
   // Timeline - show most recent events that fit
   const headerLines = 18; // rough estimate of header area
@@ -319,11 +321,19 @@ export function DetailPanel({ state, height, width }: DetailPanelProps) {
       </Box>
 
       {/* Git Info */}
-      {agent.gitBranch ? (
+      {agent.gitBranch || agent.worktreeName || matchedWorktree ? (
         <Box flexDirection="column" marginBottom={1}>
           <Text bold>Git:</Text>
-          <Text dimColor>Branch:   <Text color="cyan">{agent.gitBranch}</Text></Text>
-          {agent.worktreeName ? <Text dimColor>Worktree: <Text color="magenta">{agent.worktreeName}</Text></Text> : null}
+          {agent.gitBranch || matchedWorktree?.branch ? (
+            <Text dimColor>Branch:   <Text color="cyan">{agent.gitBranch || matchedWorktree?.branch}</Text></Text>
+          ) : null}
+          {agent.worktreeName || matchedWorktree?.name ? (
+            <Text dimColor>
+              Worktree: <Text color="magenta">{agent.worktreeName || matchedWorktree?.name}</Text>
+              {matchedWorktree?.head ? <Text dimColor> ({matchedWorktree.head.slice(0, 7)})</Text> : null}
+            </Text>
+          ) : null}
+          {matchedWorktree?.path ? <Text dimColor wrap="truncate">WT Path:  {matchedWorktree.path}</Text> : null}
           {agent.cwd ? <Text dimColor wrap="truncate">CWD:      {agent.cwd}</Text> : null}
         </Box>
       ) : null}

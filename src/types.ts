@@ -52,6 +52,15 @@ export interface AgentState {
   worktreeName: string;
 }
 
+export interface WorktreeInfo {
+  path: string;
+  name: string;
+  branch: string;
+  head: string;
+  isCurrent: boolean;
+  isBare?: boolean;
+}
+
 export type ViewMode = "live" | "history";
 
 export interface AppState {
@@ -67,6 +76,8 @@ export interface AppState {
   collapsedSessions: Set<string>;
   spawnInfo: Map<string, SpawnInfo[]>;
   teamData: Map<string, TeamData>;
+  worktrees: WorktreeInfo[];
+  selectedWorktree: string | null;
 }
 
 export interface SpawnInfo {
@@ -177,7 +188,9 @@ export type AppAction =
   | { type: "CLEAR_FILTER" }
   | { type: "TOGGLE_TREE" }
   | { type: "TOGGLE_COLLAPSE"; sessionId: string }
-  | { type: "TEAM_DATA_LOADED"; sessionId: string; data: TeamData };
+  | { type: "TEAM_DATA_LOADED"; sessionId: string; data: TeamData }
+  | { type: "SET_WORKTREES"; worktrees: WorktreeInfo[] }
+  | { type: "SELECT_WORKTREE"; worktreePath: string | null };
 
 export type TreeItem =
   | { kind: "group"; sessionId: string; slug: string; agents: AgentState[]; totalCost: number; totalTokens: number; hasRunning: boolean; collapsed: boolean; parentAgent?: AgentState }

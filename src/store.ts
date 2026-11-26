@@ -5,6 +5,7 @@ import type {
   JsonlLine,
   ToolStats,
   TreeItem,
+  WorktreeInfo,
 } from "./types.js";
 import {
   extractActivity,
@@ -35,7 +36,60 @@ export function initialState(): AppState {
     collapsedSessions: new Set(),
     spawnInfo: new Map(),
     teamData: new Map(),
+    worktrees: [],
+    selectedWorktree: null,
   };
+}
+
+export function agentMatchesWorktree(
+  agent: Pick<AgentState, "cwd" | "gitBranch" | "worktreeName">,
+  worktreePath: string,
+  worktrees: readonly WorktreeInfo[]
+): boolean {
+  const normalizedTarget = worktreePath.replace(/[\\/]+$/, "");
+  const normalizedCwd = agent.cwd.replace(/[\\/]+$/, "");
+  if (
+    normalizedCwd &&
+    (normalizedCwd === normalizedTarget ||
+      normalizedCwd.startsWith(normalizedTarget + "/") ||
+      normalizedCwd.startsWith(normalizedTarget + "\\"))
+  ) {
+    return true;
+  }
+  const wt = worktrees.find((w) => w.path === worktreePath);
+  if (wt) {
+    if (agent.worktreeName && agent.worktreeName === wt.name) return true;
+    if (
+      agent.gitBranch &&
+      wt.branch !== "(detached)" &&
+      wt.branch !== "(unknown)" &&
+      wt.branch !== "(bare)" &&
+      agent.gitBranch === wt.branch
+    ) {
+      return true;
+    }
+  }
+  return agent.worktreeName === worktreePath;
+}
+
+function resolveWorktreeForCwd(cwd: string, worktrees: readonly WorktreeInfo[]): WorktreeInfo | null {
+  if (!cwd || worktrees.length === 0) return null;
+  const normalizedCwd = cwd.replace(/[\\/]+$/, "");
+  let best: WorktreeInfo | null = null;
+  let bestLen = -1;
+  for (const wt of worktrees) {
+    const normalizedWt = wt.path.replace(/[\\/]+$/, "");
+    if (
+      (normalizedCwd === normalizedWt ||
+        normalizedCwd.startsWith(normalizedWt + "/") ||
+        normalizedCwd.startsWith(normalizedWt + "\\")) &&
+      normalizedWt.length > bestLen
+    ) {
+      best = wt;
+      bestLen = normalizedWt.length;
+    }
+  }
+  return best;
 }
 
 export function appReducer(state: AppState, action: AppAction): AppState {
@@ -83,7 +137,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const agent = state.agents.get(action.agentId);
       if (!agent) return state;
 
-      const updated = processLine(agent, action.line);
+      const updated = processLine(agent, action.line, state.worktrees);
       if (updated === agent) return state;
 
       const agents = new Map(state.agents);
@@ -253,12 +307,35 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, teamData, agents };
     }
 
+    case "SET_WORKTREES": {
+      const agents = new Map(state.agents);
+      let agentsChanged = false;
+      for (const [id, agent] of agents) {
+        const matched = resolveWorktreeForCwd(agent.cwd, action.worktrees);
+        if (!matched) continue;
+        const nextWtName = agent.worktreeName || matched.name;
+        const nextBranch =
+          agent.gitBranch ||
+          (matched.branch !== "(detached)" && matched.branch !== "(unknown)" && matched.branch !== "(bare)"
+            ? matched.branch
+            : "");
+        if (nextWtName !== agent.worktreeName || nextBranch !== agent.gitBranch) {
+          agents.set(id, { ...agent, worktreeName: nextWtName, gitBranch: nextBranch });
+          agentsChanged = true;
+        }
+      }
+      return { ...state, worktrees: action.worktrees, ...(agentsChanged ? { agents } : {}) };
+    }
+
+    case "SELECT_WORKTREE":
+      return { ...state, selectedWorktree: action.worktreePath, selectedIndex: 0 };
+
     default:
       return state;
   }
 }
 
-function processLine(agent: AgentState, line: JsonlLine): AgentState {
+function processLine(agent: AgentState, line: JsonlLine, worktrees: readonly WorktreeInfo[] = []): AgentState {
   const now = line.timestamp ? new Date(line.timestamp).getTime() : Date.now();
 
   // Extract slug, model, and sessionId from the line metadata
@@ -269,8 +346,20 @@ function processLine(agent: AgentState, line: JsonlLine): AgentState {
   // Extract cwd and gitBranch from top-level JSONL fields
   const raw = line as unknown as Record<string, unknown>;
   const cwd = (typeof raw.cwd === "string" && raw.cwd) || agent.cwd;
-  const gitBranch = (typeof raw.gitBranch === "string" && raw.gitBranch) || agent.gitBranch;
-  const worktreeName = cwd !== agent.cwd ? extractWorktreeName(cwd) : agent.worktreeName;
+  const matchedWt = resolveWorktreeForCwd(cwd, worktrees);
+  const gitBranch =
+    (typeof raw.gitBranch === "string" && raw.gitBranch) ||
+    agent.gitBranch ||
+    (matchedWt &&
+    matchedWt.branch !== "(detached)" &&
+    matchedWt.branch !== "(unknown)" &&
+    matchedWt.branch !== "(bare)"
+      ? matchedWt.branch
+      : "");
+  const worktreeName =
+    cwd !== agent.cwd
+      ? extractWorktreeName(cwd) || matchedWt?.name || agent.worktreeName
+      : agent.worktreeName || matchedWt?.name || "";
 
   // First user message = task description
   let taskDescription = agent.taskDescription;
@@ -394,6 +483,12 @@ export function getSortedAgentList(state: AppState): AgentState[] {
 
   if (!state.showCompleted) {
     list = list.filter((a) => a.status !== "done");
+  }
+
+  // Apply active worktree filter
+  if (state.selectedWorktree) {
+    const selected = state.selectedWorktree;
+    list = list.filter((a) => agentMatchesWorktree(a, selected, state.worktrees));
   }
 
   // Apply filter

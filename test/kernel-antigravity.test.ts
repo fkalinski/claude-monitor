@@ -85,7 +85,7 @@ describe("Ring-0 Antigravity brain/trajectory provider adapter (FB-CLAUDE-004)",
     assert.equal(adapter.baseDir, expected);
 
     const src = fs.readFileSync(path.join(ROOT, "src/kernel/antigravity.ts"), "utf8");
-    assert.doesNotMatch(src, /\/Users\//);
+    assert.doesNotMatch(src, new RegExp(["", "Users", ""].join("/")));
     assert.doesNotMatch(src, /from\s+['"](?:react|ink|@inkjs|fullscreen-ink|@cm3\/|@core\/|@platform\/)/);
   });
 

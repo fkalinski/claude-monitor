@@ -28,8 +28,14 @@ export function Header({ state }: HeaderProps) {
     ? new Set(agents.map((a) => a.sessionId).filter(Boolean)).size
     : 0;
 
-  // Count agents in worktrees
+  // Count agents in worktrees and active worktree selection
   const worktreeCount = agents.filter((a) => a.worktreeName).length;
+  const selectedWt = state.selectedWorktree
+    ? state.worktrees.find((w) => w.path === state.selectedWorktree)
+    : undefined;
+  const activeWorktreeLabel = selectedWt
+    ? `${selectedWt.name} (${selectedWt.branch})`
+    : state.selectedWorktree ?? null;
 
   const viewLabel =
     state.viewMode === "live" ? " LIVE " : " HISTORY ";
@@ -51,12 +57,19 @@ export function Header({ state }: HeaderProps) {
         <Text backgroundColor={viewColor} color="black" bold>
           {viewLabel}
         </Text>
+        {activeWorktreeLabel ? (
+          <Text color="magenta" bold>
+            wt:{activeWorktreeLabel}
+          </Text>
+        ) : null}
         {state.viewMode === "live" && running > 0 ? <Text><TextSpinner color="green" /> </Text> : null}
       </Box>
       <Box gap={2}>
-        {worktreeCount > 0 ? (
+        {worktreeCount > 0 || state.worktrees.length > 0 ? (
           <Text>
-            <Text bold color="magenta">{worktreeCount}</Text>
+            <Text bold color="magenta">
+              {worktreeCount > 0 ? worktreeCount : state.worktrees.length}
+            </Text>
             <Text dimColor> wt</Text>
           </Text>
         ) : null}

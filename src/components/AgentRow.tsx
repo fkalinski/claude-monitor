@@ -165,10 +165,14 @@ export function AgentRow({ agent, selected, width, treeDepth = 0, isLastChild = 
               [{agent.projectName}]
             </Text>
           ) : null}
-          {agent.gitBranch ? (
+          {agent.gitBranch || agent.worktreeName ? (
             <Text dimColor color={agent.worktreeName ? "magenta" : "blue"}>
               {" "}
-              [{agent.worktreeName ? `wt:${agent.gitBranch}` : agent.gitBranch}]
+              [
+              {agent.worktreeName
+                ? `wt:${agent.gitBranch || agent.worktreeName}`
+                : agent.gitBranch}
+              ]
             </Text>
           ) : null}
         </Text>

@@ -164,8 +164,12 @@ export function extractSpawnInfo(line: JsonlLine): SpawnInfo[] {
 }
 
 export function extractWorktreeName(cwd: string): string {
-  const wtMatch = cwd.match(/\.claude\/worktrees\/([^/]+)/);
-  if (wtMatch) return wtMatch[1]!;
+  const claudeWtMatch = cwd.match(/\.claude\/worktrees\/([^/]+)/);
+  if (claudeWtMatch) return claudeWtMatch[1]!;
+  const dotWtMatch = cwd.match(/\.worktrees\/([^/]+)/);
+  if (dotWtMatch) return dotWtMatch[1]!;
+  const dirWtMatch = cwd.match(/\/worktrees\/([^/]+)/);
+  if (dirWtMatch) return dirWtMatch[1]!;
   const siblingMatch = cwd.match(/ascii-cloud-([^/]+)/);
   if (siblingMatch) return siblingMatch[1]!;
   return "";

@@ -26,7 +26,8 @@ const KERNEL_FILES = [
 ];
 
 describe('claude-monitor Ring-0 telemetry kernel (FB-CMON-001)', () => {
-  it('contains zero React, Ink, or Box/CM3/CM4 runtime imports and zero /Users/ paths across all kernel modules', () => {
+  it('contains zero React, Ink, or Box/CM3/CM4 runtime imports and zero hardcoded home paths across all kernel modules', () => {
+    const homePrefixRe = new RegExp(['', 'Users', ''].join('/'));
     for (const rel of KERNEL_FILES) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       assert.doesNotMatch(
@@ -36,7 +37,7 @@ describe('claude-monitor Ring-0 telemetry kernel (FB-CMON-001)', () => {
       );
       assert.doesNotMatch(
         src,
-        /\/Users\//,
+        homePrefixRe,
         `Unexpected hardcoded home path in Ring-0 kernel file ${rel}`,
       );
     }
