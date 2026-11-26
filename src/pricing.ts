@@ -29,7 +29,7 @@ const PRICING_TABLE: PricingEntry[] = [
     pricing: { inputPer1M: 0.8, outputPer1M: 4, cacheReadPer1M: 0.08, cacheWritePer1M: 1 },
     contextWindow: 200_000,
   },
-  // Older models
+  // Older Claude models
   {
     prefix: "claude-3-5-sonnet",
     pricing: { inputPer1M: 3, outputPer1M: 15, cacheReadPer1M: 0.3, cacheWritePer1M: 3.75 },
@@ -40,15 +40,103 @@ const PRICING_TABLE: PricingEntry[] = [
     pricing: { inputPer1M: 0.8, outputPer1M: 4, cacheReadPer1M: 0.08, cacheWritePer1M: 1 },
     contextWindow: 200_000,
   },
+  // Antigravity / Gemini tiers
+  {
+    prefix: "gemini-4-carbon",
+    pricing: { inputPer1M: 4, outputPer1M: 18, cacheReadPer1M: 0.4, cacheWritePer1M: 4.5 },
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "gemini-4-neon",
+    pricing: { inputPer1M: 1.5, outputPer1M: 9, cacheReadPer1M: 0.15, cacheWritePer1M: 1.8 },
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "gemini-4-hydrogen",
+    pricing: { inputPer1M: 0.3, outputPer1M: 1.5, cacheReadPer1M: 0.03, cacheWritePer1M: 0.375 },
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "gemini-2.5-pro",
+    pricing: { inputPer1M: 1.25, outputPer1M: 10, cacheReadPer1M: 0.3125, cacheWritePer1M: 1.5625 },
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "gemini-2.5-flash-lite",
+    pricing: { inputPer1M: 0.1, outputPer1M: 0.4, cacheReadPer1M: 0.025, cacheWritePer1M: 0.125 },
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "gemini-2.5-flash",
+    pricing: { inputPer1M: 0.3, outputPer1M: 2.5, cacheReadPer1M: 0.075, cacheWritePer1M: 0.375 },
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "gemini-2.0-flash",
+    pricing: { inputPer1M: 0.1, outputPer1M: 0.4, cacheReadPer1M: 0.025, cacheWritePer1M: 0.125 },
+    contextWindow: 1_000_000,
+  },
+  // OpenAI / Codex models
+  {
+    prefix: "gpt-5",
+    pricing: { inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.5, cacheWritePer1M: 2 },
+    contextWindow: 400_000,
+  },
+  {
+    prefix: "gpt-4.1",
+    pricing: { inputPer1M: 2, outputPer1M: 8, cacheReadPer1M: 0.5, cacheWritePer1M: 2 },
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "o3",
+    pricing: { inputPer1M: 2, outputPer1M: 8, cacheReadPer1M: 0.5, cacheWritePer1M: 2 },
+    contextWindow: 200_000,
+  },
+  {
+    prefix: "o4-mini",
+    pricing: { inputPer1M: 1.1, outputPer1M: 4.4, cacheReadPer1M: 0.275, cacheWritePer1M: 1.1 },
+    contextWindow: 200_000,
+  },
+  {
+    prefix: "codex-",
+    pricing: { inputPer1M: 1.5, outputPer1M: 6, cacheReadPer1M: 0.375, cacheWritePer1M: 1.5 },
+    contextWindow: 200_000,
+  },
 ];
 
 // Default to sonnet pricing for unknown models
 const DEFAULT_ENTRY: PricingEntry = PRICING_TABLE[1]!;
 
+const PROVIDER_PREFIXES = [
+  "bedrock/anthropic.",
+  "bedrock/",
+  "anthropic/",
+  "anthropic.",
+  "vertex/",
+  "google/",
+  "openai/",
+];
+
+export function normalizeModelId(model: string): string {
+  let normalized = model.trim();
+  for (const prefix of PROVIDER_PREFIXES) {
+    if (normalized.startsWith(prefix)) {
+      normalized = normalized.slice(prefix.length);
+      break;
+    }
+  }
+  return normalized;
+}
+
+export function listSupportedModelPrefixes(): string[] {
+  return PRICING_TABLE.map((entry) => entry.prefix);
+}
+
 function lookupEntry(model: string): PricingEntry {
   if (!model) return DEFAULT_ENTRY;
+  const normalized = normalizeModelId(model);
   for (const entry of PRICING_TABLE) {
-    if (model.startsWith(entry.prefix)) return entry;
+    if (normalized.startsWith(entry.prefix)) return entry;
   }
   return DEFAULT_ENTRY;
 }

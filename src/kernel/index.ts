@@ -8,6 +8,7 @@ export * from "../parser.js";
 export * from "../scanner.js";
 export * from "../history.js";
 export * from "../team-reader.js";
+export * from "./antigravity.js";
 
 /**
  * Provider-neutral session/token discovery adapter contract.
