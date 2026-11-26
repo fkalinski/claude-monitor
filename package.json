@@ -4,10 +4,15 @@
   "type": "module",
   "description": "Real-time Claude Code Agent Dashboard",
   "main": "src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./kernel": "./src/kernel/index.ts"
+  },
   "scripts": {
     "start": "tsx src/index.tsx",
     "dev": "tsx --watch src/index.tsx",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
   },
   "keywords": [],
   "author": "",
