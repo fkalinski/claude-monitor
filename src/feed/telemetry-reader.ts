@@ -14,10 +14,13 @@ import {
 import type { TokenUsage } from "../types.js";
 import {
   extractSafeRepoName,
+  isEncodedHomeDir,
   isLexicallyInsideRoots,
   isPathInsideRoots,
+  redactToStableId,
   round4,
   roundUsd,
+  sanitizeIdentifier,
   sanitizeRowString,
 } from "./canonical.js";
 import type { FeedSourceRef } from "./types.js";
@@ -132,12 +135,32 @@ function parseOptionalTimestamp(value: unknown): number | null {
   return null;
 }
 
+function sanitizeRelSegment(segment: string): string {
+  if (isEncodedHomeDir(segment)) {
+    const safeRepo = extractSafeRepoName(undefined, segment);
+    const stable = redactToStableId(segment, "proj");
+    if (safeRepo) {
+      const hex = stable.slice("proj-".length, "proj-".length + 8);
+      return `${safeRepo}-${hex}`;
+    }
+    return stable;
+  }
+  const clean = sanitizeRowString(segment);
+  if (clean) return clean;
+  return redactToStableId(segment, "seg");
+}
+
 function toSafeRelPath(root: string, absPath: string): string {
   const rel = path.relative(path.resolve(root), path.resolve(absPath));
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return path.basename(absPath);
-  }
-  return rel.replace(/\\/g, "/");
+  const normalized =
+    !rel || rel.startsWith("..") || path.isAbsolute(rel)
+      ? path.basename(absPath)
+      : rel.replace(/\\/g, "/");
+  const safeSegments = normalized
+    .split("/")
+    .filter((s) => s.length > 0 && s !== "." && s !== "..")
+    .map(sanitizeRelSegment);
+  return safeSegments.length > 0 ? safeSegments.join("/") : redactToStableId(absPath, "ref");
 }
 
 function safeRealpath(p: string): string {
@@ -158,8 +181,12 @@ function discoverFilesInRoots(roots: readonly string[]): {
   const warnings: string[] = [];
   const seenPaths = new Set<string>();
 
+  const realRoots = roots
+    .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+    .map((r) => safeRealpath(r));
+
   const recordFile = (rootReal: string, candidate: string, kind: "antigravity" | "jsonl"): void => {
-    if (!isPathInsideRoots(candidate, roots)) return;
+    if (!isPathInsideRoots(candidate, realRoots)) return;
     const real = safeRealpath(candidate);
     if (seenPaths.has(real)) return;
     try {
@@ -184,9 +211,10 @@ function discoverFilesInRoots(roots: readonly string[]): {
       continue;
     }
     const rootReal = safeRealpath(rawRoot);
+    const activeRoots = [rootReal];
 
     const walk = (dir: string, depth: number): void => {
-      if (depth > 8 || !isLexicallyInsideRoots(dir, roots)) return;
+      if (depth > 8 || !isLexicallyInsideRoots(dir, activeRoots)) return;
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -198,17 +226,17 @@ function discoverFilesInRoots(roots: readonly string[]): {
       for (const entry of entries) {
         if (SKIP_DIRS.has(entry.name)) continue;
         const full = path.join(dir, entry.name);
-        if (!isLexicallyInsideRoots(full, roots)) continue;
+        if (!isLexicallyInsideRoots(full, activeRoots)) continue;
 
         if (entry.isSymbolicLink()) {
           try {
             const linkTarget = fs.readlinkSync(full);
             const resolvedTarget = path.resolve(dir, linkTarget);
-            if (!isLexicallyInsideRoots(resolvedTarget, roots)) continue;
+            if (!isLexicallyInsideRoots(resolvedTarget, activeRoots)) continue;
           } catch {
             continue;
           }
-          if (!isPathInsideRoots(full, roots)) continue;
+          if (!isPathInsideRoots(full, activeRoots)) continue;
         }
 
         if (entry.isDirectory()) {
@@ -218,7 +246,7 @@ function discoverFilesInRoots(roots: readonly string[]): {
         if (!entry.isFile() && !entry.isSymbolicLink()) continue;
 
         if (entry.name === "quota-pools.json" || (dir === rootReal && entry.name === "quota.json")) {
-          if (!isPathInsideRoots(full, roots)) continue;
+          if (!isPathInsideRoots(full, activeRoots)) continue;
           const real = safeRealpath(full);
           if (!seenPaths.has(real)) {
             seenPaths.add(real);
@@ -268,15 +296,18 @@ function loadQuotaConfigs(
         if (pool && typeof pool.poolId === "string" && pool.poolId.trim()) {
           tracker.registerPool({
             ...pool,
-            poolId: sanitizeRowString(pool.poolId) || pool.poolId,
+            poolId: sanitizeIdentifier(pool.poolId, "pool", "default"),
             provider: sanitizeRowString(pool.provider) || "unknown",
           });
         }
       }
       if (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).observations)) {
         for (const obs of (parsed as Record<string, unknown>).observations as QuotaObservation[]) {
-          if (obs && typeof obs.poolId === "string") {
-            tracker.recordObservation(obs);
+          if (obs && typeof obs.poolId === "string" && obs.poolId.trim()) {
+            tracker.recordObservation({
+              ...obs,
+              poolId: sanitizeIdentifier(obs.poolId, "pool", "default"),
+            });
           }
         }
       }
@@ -329,15 +360,15 @@ interface SessionAccumulator {
 }
 
 function inferSessionId(file: DiscoveredFile, firstLineSessionId?: string): string {
-  if (firstLineSessionId) return sanitizeRowString(firstLineSessionId);
+  if (firstLineSessionId) return sanitizeIdentifier(firstLineSessionId, "session", "session");
   const norm = file.absPath.replace(/\\/g, "/");
   const agMatch = norm.match(ANTIGRAVITY_LOG_RE);
-  if (agMatch?.[1]) return sanitizeRowString(agMatch[1]);
+  if (agMatch?.[1]) return sanitizeIdentifier(agMatch[1], "session", "session");
   const subMatch = norm.match(SESSION_FROM_SUBAGENT_RE);
-  if (subMatch?.[1]) return sanitizeRowString(subMatch[1]);
+  if (subMatch?.[1]) return sanitizeIdentifier(subMatch[1], "session", "session");
   const base = path.basename(file.absPath, ".jsonl");
   if (UUID_DIR_RE.test(base)) return base;
-  return sanitizeRowString(base) || "session";
+  return sanitizeIdentifier(base, "session", "session");
 }
 
 function prepareIngestLine(
@@ -395,14 +426,21 @@ function prepareIngestLine(
 
 function determineLane(ev: SwarmTelemetryEvent): string {
   const attrLane = ev.attributes["swarm.lane"] ?? ev.attributes["lane"];
+  if (typeof attrLane === "string" && attrLane.trim()) {
+    const trimmed = attrLane.trim();
+    const cleaned = sanitizeRowString(trimmed);
+    if (!cleaned || /\s/.test(cleaned)) {
+      return redactToStableId(trimmed, "lane");
+    }
+    return cleaned;
+  }
   const raw =
-    (typeof attrLane === "string" && attrLane.trim()) ||
     (ev.waveId && ev.waveId !== "unassigned" ? ev.waveId : "") ||
     (ev.sliceId && ev.sliceId !== "unassigned" ? ev.sliceId : "") ||
     ev.role ||
     ev.provider ||
-    "unassigned";
-  return sanitizeRowString(raw) || "unassigned";
+    "";
+  return sanitizeIdentifier(raw, "lane", "unassigned");
 }
 
 export function readTelemetrySnapshot(
@@ -490,7 +528,7 @@ export function readTelemetrySnapshot(
           else if (agEv.status === "DONE" && acc.status !== "error") acc.status = "done";
 
           if (agEv.quotaSignal) {
-            const poolId = sanitizeRowString(agEv.quotaSignal.pool) || "antigravity-default";
+            const poolId = sanitizeIdentifier(agEv.quotaSignal.pool, "pool", "antigravity-default");
             if (!seenPools.has(poolId)) {
               seenPools.add(poolId);
               tracker.registerPool({
@@ -584,7 +622,7 @@ export function readTelemetrySnapshot(
 
   // Populate QuotaPoolTracker from ingested telemetry events
   for (const ev of ingestor.getEvents()) {
-    const poolId = sanitizeRowString(ev.quotaPool) || "default";
+    const poolId = sanitizeIdentifier(ev.quotaPool, "pool", "default");
     if (!seenPools.has(poolId)) {
       seenPools.add(poolId);
       tracker.registerPool({
@@ -629,7 +667,7 @@ export function readTelemetrySnapshot(
   const quota: QuotaRow[] = tracker
     .getAllHeadroom(nowMs)
     .map((hr) => ({
-      poolId: sanitizeRowString(hr.poolId) || hr.poolId,
+      poolId: sanitizeIdentifier(hr.poolId, "pool", "default"),
       provider: sanitizeRowString(hr.provider) || "unknown",
       tier: hr.tier,
       usedShare: hr.utilizationRatio,

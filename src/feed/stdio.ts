@@ -1,4 +1,5 @@
 import readline from "node:readline";
+import { confineRequestedRoots } from "./canonical.js";
 import { createClaudeMonitorFeedProvider, defaultTelemetryRoots } from "./provider.js";
 import type { FeedContext, FeedProvider, FeedQuery, FeedStdioIo } from "./types.js";
 
@@ -22,16 +23,17 @@ function writeJsonLine(out: NodeJS.WritableStream, payload: unknown): void {
 
 function normalizeRequestContext(
   rawCtx: StdioRequest["ctx"],
-  explicitRoots: readonly string[],
+  configuredRoots: readonly string[],
   defaultMode: "local" | "cloud-readonly",
   clock: { nowIso: () => string; nowMs?: () => number }
 ): FeedContext {
-  const roots =
-    Array.isArray(rawCtx?.roots) && rawCtx.roots.length > 0
-      ? rawCtx.roots.filter((r): r is string => typeof r === "string" && r.trim().length > 0)
-      : explicitRoots.length > 0
-        ? [...explicitRoots]
-        : defaultTelemetryRoots();
+  if (rawCtx?.roots !== undefined && !Array.isArray(rawCtx.roots)) {
+    throw new Error("ctx.roots must be an array of path strings");
+  }
+  const roots = confineRequestedRoots(
+    Array.isArray(rawCtx?.roots) && rawCtx.roots.length > 0 ? rawCtx.roots : undefined,
+    configuredRoots
+  );
 
   return {
     mode: rawCtx?.mode === "cloud-readonly" ? "cloud-readonly" : defaultMode,
@@ -48,6 +50,9 @@ export function runFeedStdioServer(
   options: FeedStdioServerOptions = {}
 ): Promise<void> {
   const explicitRoots = Array.isArray(options.defaultRoots) ? [...options.defaultRoots] : [];
+  const configuredRoots = Array.isArray(options.defaultRoots)
+    ? [...options.defaultRoots]
+    : defaultTelemetryRoots();
   const defaultMode = options.mode === "cloud-readonly" ? "cloud-readonly" : "local";
   const clock = options.clock ?? {
     nowIso: () => new Date().toISOString(),
@@ -241,11 +246,13 @@ export async function runFeedCli(argv: readonly string[], io: FeedStdioIo): Prom
     return 2;
   }
 
+  const hasExplicitRoots = parsed.roots.length > 0;
+  const configuredRoots = hasExplicitRoots ? parsed.roots : defaultTelemetryRoots();
   const provider = createClaudeMonitorFeedProvider({
-    roots: parsed.roots.length > 0 ? parsed.roots : undefined,
+    roots: configuredRoots,
   });
   await runFeedStdioServer(provider, io, {
-    defaultRoots: parsed.roots.length > 0 ? parsed.roots : undefined,
+    defaultRoots: hasExplicitRoots ? parsed.roots : undefined,
   });
   return 0;
 }

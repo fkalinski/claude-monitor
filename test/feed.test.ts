@@ -106,6 +106,9 @@ export function assertNoSensitiveDataInRows(
   const serialized = JSON.stringify(rows);
   assert.equal(serialized.includes("/home/"), false, `Emitted rows leaked a /home/ path: ${serialized}`);
   assert.equal(serialized.includes("/Users/"), false, `Emitted rows leaked a /Users/ path: ${serialized}`);
+  assert.equal(serialized.includes("/root/"), false, `Emitted rows leaked a /root/ path: ${serialized}`);
+  assert.equal(/(?:^|["\s])~[\\/]/.test(serialized), false, `Emitted rows leaked a ~/ path: ${serialized}`);
+  assert.equal(/[A-Za-z]:\\\\Users\\\\/i.test(serialized), false, `Emitted rows leaked a Windows Users path: ${serialized}`);
   for (const s of forbiddenSubstrings) {
     assert.equal(serialized.includes(s), false, `Emitted rows leaked forbidden text '${s}': ${serialized}`);
   }
@@ -582,7 +585,7 @@ describe("claude-monitor feed-provider@1 & feed --stdio (claude-monitor.gui.sess
           id: "monitor.sessions",
           kind: "stdio",
           entry: process.execPath,
-          args: [distIndex, "feed", "--stdio"],
+          args: [distIndex, "feed", "--stdio", "--root", fx.rootDir],
           enabled: true,
         },
         { baseBackoffMs: 50, maxBackoffMs: 200, requestTimeoutMs: 5000 }
@@ -616,5 +619,393 @@ describe("claude-monitor feed-provider@1 & feed --stdio (claude-monitor.gui.sess
     }
     const distIndex = fs.readFileSync(path.join(ROOT, "dist/index.js"), "utf8");
     assert.doesNotMatch(distIndex, /^import\s+.*from\s+['"](?:react|ink|fullscreen-ink)/m);
+  });
+
+  it("F1: confines ctx.roots to configured server/--root directories and fails closed on outside requests", async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmon-feed-f1-"));
+    try {
+      const allowedRoot = path.join(baseDir, "allowed");
+      const allowedSub = path.join(allowedRoot, "sub");
+      const outsideRoot = path.join(baseDir, "outside");
+      fs.mkdirSync(allowedSub, { recursive: true });
+      fs.mkdirSync(outsideRoot, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(allowedSub, "allowed.jsonl"),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "allowed-sub-sess",
+          requestId: "req-allow-1",
+          timestamp: "2026-12-11T10:00:00.000Z",
+          message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 10, output_tokens: 5 } },
+        }) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(outsideRoot, "outside.jsonl"),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "ESCAPED_OUTSIDE_SESSION",
+          requestId: "req-out-1",
+          timestamp: "2026-12-11T10:00:00.000Z",
+          message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 99, output_tokens: 99 } },
+        }) + "\n",
+        "utf8"
+      );
+
+      // Direct provider configured with roots: [allowedRoot] rejects outside roots on snapshot, page, and watch
+      const confinedProvider = feedMod.createClaudeMonitorFeedProvider({ roots: [allowedRoot] });
+      const baseCtx = {
+        mode: "local" as const,
+        clock: {
+          nowIso: () => "2026-12-11T12:00:00.000Z",
+          nowMs: () => Date.parse("2026-12-11T12:00:00.000Z"),
+        },
+        git: {},
+        github: {},
+      };
+      await assert.rejects(
+        () => confinedProvider.snapshot("monitor.sessions", { ...baseCtx, roots: [outsideRoot] }),
+        /outside configured roots/i
+      );
+      await assert.rejects(
+        () => confinedProvider.page("monitor.cost", {}, { ...baseCtx, roots: [path.join(allowedRoot, "..", "outside")] }),
+        /outside configured roots/i
+      );
+      assert.throws(
+        () => confinedProvider.watch(() => {}, { ...baseCtx, roots: [outsideRoot] }),
+        /outside configured roots/i
+      );
+      const subPage = await confinedProvider.snapshot("monitor.sessions", { ...baseCtx, roots: [allowedSub] });
+      assert.deepEqual(
+        subPage.rows.map((r) => r.sessionId),
+        ["allowed-sub-sess"]
+      );
+
+      // Stdio server with --root allowedRoot rejects outside roots and never leaks or re-targets watch
+      const distIndex = path.join(ROOT, "dist/index.js");
+      const child = spawn(process.execPath, [distIndex, "feed", "--stdio", "--root", allowedRoot], {
+        cwd: ROOT,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const responses: Record<string, unknown>[] = [];
+      let buf = "";
+      const waiters: Array<(msg: Record<string, unknown>) => void> = [];
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        buf += chunk;
+        let idx: number;
+        while ((idx = buf.indexOf("\n")) !== -1) {
+          const raw = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          const w = waiters.shift();
+          if (w) w(parsed);
+          else responses.push(parsed);
+        }
+      });
+      const nextLine = (): Promise<Record<string, unknown>> =>
+        responses.length > 0
+          ? Promise.resolve(responses.shift()!)
+          : new Promise((resolve, reject) => {
+              const t = setTimeout(() => reject(new Error("Timed out waiting for stdio response")), 5000);
+              waiters.push((m) => {
+                clearTimeout(t);
+                resolve(m);
+              });
+            });
+
+      try {
+        for (const [id, roots] of [
+          [1, [outsideRoot]],
+          [2, [path.join(allowedRoot, "..", "outside")]],
+          [3, [allowedRoot, outsideRoot]],
+        ] as const) {
+          child.stdin.write(
+            JSON.stringify({ id, op: "snapshot", sourceId: "monitor.sessions", ctx: { mode: "local", roots } }) + "\n"
+          );
+          const msg = await nextLine();
+          assert.equal(msg.id, id);
+          assert.equal(msg.ok, false);
+          assert.match(String(msg.error), /outside configured roots/i);
+          assert.equal(JSON.stringify(msg).includes("ESCAPED_OUTSIDE_SESSION"), false);
+        }
+
+        // Mutating outsideRoot must NOT trigger a changed notification
+        fs.appendFileSync(path.join(outsideRoot, "outside.jsonl"), "{}\n", "utf8");
+        await new Promise((r) => setTimeout(r, 150));
+        assert.equal(responses.filter((m) => m.op === "changed").length, 0);
+
+        // Requesting a sub-root inside allowedRoot succeeds
+        child.stdin.write(
+          JSON.stringify({ id: 4, op: "snapshot", sourceId: "monitor.sessions", ctx: { mode: "local", roots: [allowedSub] } }) + "\n"
+        );
+        const okMsg = await nextLine();
+        assert.equal(okMsg.id, 4);
+        assert.equal(okMsg.ok, true);
+        const rows = (okMsg.result as { rows: Record<string, unknown>[] }).rows;
+        assert.deepEqual(
+          rows.map((r) => r.sessionId),
+          ["allowed-sub-sess"]
+        );
+      } finally {
+        child.stdin.end();
+        child.kill("SIGTERM");
+        await new Promise<void>((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) resolve();
+          else child.once("exit", () => resolve());
+        });
+      }
+
+      // Stdio without --root also refuses arbitrary /tmp roots outside defaultTelemetryRoots()
+      const emptyHome = path.join(baseDir, "empty-home");
+      fs.mkdirSync(path.join(emptyHome, ".claude", "projects"), { recursive: true });
+      const defaultChild = spawn(process.execPath, [distIndex, "feed", "--stdio"], {
+        cwd: ROOT,
+        env: { ...process.env, HOME: emptyHome },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let defaultOut = "";
+      defaultChild.stdout.setEncoding("utf8");
+      defaultChild.stdout.on("data", (c: string) => {
+        defaultOut += c;
+      });
+      try {
+        defaultChild.stdin.write(
+          JSON.stringify({ id: 1, op: "snapshot", sourceId: "monitor.sessions", ctx: { mode: "local", roots: [outsideRoot] } }) + "\n"
+        );
+        defaultChild.stdin.end();
+        await new Promise<void>((resolve) => defaultChild.once("exit", () => resolve()));
+        const reply = JSON.parse(defaultOut.trim().split("\n")[0]!) as Record<string, unknown>;
+        assert.equal(reply.ok, false);
+        assert.match(String(reply.error), /outside configured roots/i);
+        assert.equal(defaultOut.includes("ESCAPED_OUTSIDE_SESSION"), false);
+      } finally {
+        if (defaultChild.exitCode === null && defaultChild.signalCode === null) defaultChild.kill("SIGTERM");
+      }
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F2/F3/F4: redacts quota poolIds, encoded sourceRef paths, ~/ C:\\Users\\ /root/ paths, empty sessionIds, and swarm.lane", async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmon-feed-privacy-"));
+    try {
+      const rootDir = path.join(baseDir, "root");
+      const projDir = path.join(rootDir, "-home-filip-dev-fkalinski-secretproj");
+      const bareHomeDir = path.join(rootDir, "-home-filip");
+      fs.mkdirSync(projDir, { recursive: true });
+      fs.mkdirSync(bareHomeDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(rootDir, "quota-pools.json"),
+        JSON.stringify({
+          pools: [
+            { poolId: "/home/filip/qpool", provider: "/Users/filip/prov", tier: "subscription", windowMs: 0, maxTokens: 1000 },
+          ],
+          observations: [{ poolId: "/home/filip/qpool", timestamp: 1765440000000, remainingPct: 80 }],
+        }),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(projDir, "11111111-2222-3333-4444-555555555555.jsonl"),
+        [
+          {
+            type: "assistant",
+            sessionId: "/home/filip/evil-session-1",
+            requestId: "req-p1",
+            timestamp: "2026-12-11T10:00:00.000Z",
+            quotaPool: "/home/filip/qpool2",
+            message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 100, output_tokens: 20 } },
+          },
+          {
+            type: "assistant",
+            sessionId: "/home/filip/evil-session-2",
+            requestId: "req-p2",
+            timestamp: "2026-12-11T10:01:00.000Z",
+            message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 100, output_tokens: 20 } },
+          },
+          {
+            type: "assistant",
+            sessionId: "~/secret/thing",
+            requestId: "req-p3",
+            timestamp: "2026-12-11T10:02:00.000Z",
+            message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 100, output_tokens: 20 } },
+          },
+          {
+            type: "assistant",
+            sessionId: "C:\\Users\\bob\\secret-session",
+            requestId: "req-p4",
+            timestamp: "2026-12-11T10:03:00.000Z",
+            message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 100, output_tokens: 20 } },
+          },
+          {
+            type: "assistant",
+            sessionId: "/root/secret-session",
+            requestId: "req-p5",
+            timestamp: "2026-12-11T10:04:00.000Z",
+            message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 100, output_tokens: 20 } },
+          },
+        ]
+          .map((l) => JSON.stringify(l))
+          .join("\n") + "\n",
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(bareHomeDir, "22222222-3333-4444-5555-666666666666.jsonl"),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "22222222-3333-4444-5555-666666666666",
+          requestId: "req-bare",
+          timestamp: "2026-12-11T10:05:00.000Z",
+          message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 50, output_tokens: 10 } },
+        }) + "\n",
+        "utf8"
+      );
+
+      // OTel / Swarm telemetry lines testing swarm.lane sanitization
+      fs.writeFileSync(
+        path.join(rootDir, "swarm-lane.jsonl"),
+        [
+          {
+            requestId: "sw-lane-1",
+            timestamp: "2026-12-11T09:00:00.000Z",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            attributes: { "swarm.lane": "/home/alice/secret-lane" },
+            tokens: { input: 100, output: 10, cacheRead: 0, cacheCreate: 0 },
+          },
+          {
+            requestId: "sw-lane-2",
+            timestamp: "2026-12-11T09:01:00.000Z",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            attributes: { "swarm.lane": "user alice free text prompt" },
+            tokens: { input: 100, output: 10, cacheRead: 0, cacheCreate: 0 },
+          },
+          {
+            requestId: "sw-lane-3",
+            timestamp: "2026-12-11T09:02:00.000Z",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            attributes: { "swarm.lane": "~/tilde-lane" },
+            tokens: { input: 100, output: 10, cacheRead: 0, cacheCreate: 0 },
+          },
+        ]
+          .map((l) => JSON.stringify(l))
+          .join("\n") + "\n",
+        "utf8"
+      );
+
+      const provider = feedMod.createClaudeMonitorFeedProvider({ roots: [rootDir] });
+      const ctx = {
+        mode: "local" as const,
+        clock: {
+          nowIso: () => "2026-12-11T12:00:00.000Z",
+          nowMs: () => Date.parse("2026-12-11T12:00:00.000Z"),
+        },
+        git: {},
+        github: {},
+        roots: [rootDir],
+      };
+
+      const sessions = await provider.snapshot("monitor.sessions", ctx);
+      const quota = await provider.snapshot("monitor.quota", ctx);
+      const cost = await provider.page!("monitor.cost", {}, ctx);
+
+      // F4: 6 distinct non-empty session IDs (no "" collisions)
+      assert.equal(sessions.rows.length, 6);
+      const sessionIds = sessions.rows.map((r) => String(r.sessionId));
+      assert.equal(new Set(sessionIds).size, 6);
+      for (const sid of sessionIds) {
+        assert.ok(sid.length > 0);
+      }
+
+      // F2: quota pools redacted without raw path fallback
+      const hashedPools = quota.rows.filter((row) => /^pool-[0-9a-f]{12}$/.test(String(row.poolId)));
+      assert.equal(hashedPools.length, 2);
+
+      // F3: sourceRefs[].path must not expose -home-<user> or username directory structure
+      const allSourceRefs = [...sessions.sourceRefs, ...quota.sourceRefs, ...cost.sourceRefs];
+      assert.ok(allSourceRefs.length > 0);
+      const refsJson = JSON.stringify(allSourceRefs);
+      assert.equal(refsJson.includes("-home-"), false, `sourceRefs leaked -home-: ${refsJson}`);
+      assert.equal(refsJson.includes("filip"), false, `sourceRefs leaked username: ${refsJson}`);
+      assert.equal(refsJson.includes("dev-fkalinski"), false, `sourceRefs leaked directory layout: ${refsJson}`);
+
+      // F2/F3/F4: No sensitive strings anywhere in rows or sourceRefs
+      assertNoSensitiveDataInRows(
+        [...sessions.rows, ...quota.rows, ...cost.rows],
+        ["filip", "qpool", "evil-session", "secret-session", "secret-lane", "free text prompt", "tilde-lane", "bob", "alice"]
+      );
+      const hashedLanes = cost.rows.filter((r) => /^lane-[0-9a-f]{12}$/.test(String(r.lane)));
+      assert.equal(hashedLanes.length, 3);
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F6: handles a symlinked root cleanly while still blocking symlinks inside a root escaping outside", async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmon-feed-f6-"));
+    try {
+      const realRoot = path.join(baseDir, "fix");
+      const linkRoot = path.join(baseDir, "fixlink");
+      const outside = path.join(baseDir, "outside");
+      fs.mkdirSync(path.join(realRoot, "sub"), { recursive: true });
+      fs.mkdirSync(outside, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(realRoot, "sub", "inside.jsonl"),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "inside-symlinked-root",
+          requestId: "req-in-1",
+          timestamp: "2026-12-11T10:00:00.000Z",
+          message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 42, output_tokens: 8 } },
+        }) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(outside, "out.jsonl"),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "ESCAPED_VIA_INNER_SYMLINK",
+          requestId: "req-esc-1",
+          timestamp: "2026-12-11T10:00:00.000Z",
+          message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input_tokens: 99, output_tokens: 99 } },
+        }) + "\n",
+        "utf8"
+      );
+
+      // Symlink root itself -> valid
+      fs.symlinkSync(realRoot, linkRoot, "dir");
+      // Symlinks inside root pointing outside -> must be blocked
+      fs.symlinkSync(outside, path.join(realRoot, "escdir"), "dir");
+      fs.symlinkSync(path.join(outside, "out.jsonl"), path.join(realRoot, "sub", "link.jsonl"), "file");
+
+      const provider = feedMod.createClaudeMonitorFeedProvider({ roots: [linkRoot] });
+      const page = await provider.snapshot("monitor.sessions", {
+        mode: "local",
+        clock: {
+          nowIso: () => "2026-12-11T12:00:00.000Z",
+          nowMs: () => Date.parse("2026-12-11T12:00:00.000Z"),
+        },
+        git: {},
+        github: {},
+        roots: [linkRoot],
+      });
+
+      assert.deepEqual(
+        page.rows.map((r) => r.sessionId),
+        ["inside-symlinked-root"]
+      );
+      assert.ok(page.sourceRefs.length > 0);
+      assert.equal(JSON.stringify(page).includes("ESCAPED_VIA_INNER_SYMLINK"), false);
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
   });
 });

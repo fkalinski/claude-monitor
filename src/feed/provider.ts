@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { computeFeedRev } from "./canonical.js";
+import { computeFeedRev, confineRequestedRoots } from "./canonical.js";
 import { readTelemetrySnapshot } from "./telemetry-reader.js";
 import type {
   FeedChange,
@@ -143,11 +143,24 @@ export function defaultTelemetryRoots(): string[] {
   ].filter((p) => fs.existsSync(p));
 }
 
-function resolveCtxRoots(ctx: FeedContext | undefined, fallbackRoots: readonly string[]): string[] {
-  if (Array.isArray(ctx?.roots) && ctx.roots.length > 0) {
-    return ctx.roots.filter((r): r is string => typeof r === "string" && r.trim().length > 0);
+function resolveCtxRoots(
+  ctx: FeedContext | undefined,
+  configuredRoots: readonly string[],
+  hasConfiguredRoots: boolean
+): string[] {
+  if (hasConfiguredRoots) {
+    return confineRequestedRoots(
+      Array.isArray(ctx?.roots) && ctx.roots.length > 0 ? ctx.roots : undefined,
+      configuredRoots
+    );
   }
-  if (fallbackRoots.length > 0) return [...fallbackRoots];
+  if (Array.isArray(ctx?.roots) && ctx.roots.length > 0) {
+    const valid = ctx.roots.filter((r): r is string => typeof r === "string" && r.trim().length > 0);
+    if (valid.length !== ctx.roots.length) {
+      throw new Error("ctx.roots must contain non-empty path strings");
+    }
+    return valid;
+  }
   return defaultTelemetryRoots();
 }
 
@@ -259,7 +272,8 @@ export interface ClaudeMonitorFeedProviderOptions {
 export function createClaudeMonitorFeedProvider(
   options: ClaudeMonitorFeedProviderOptions = {}
 ): FeedProvider {
-  const defaultRoots = Array.isArray(options.roots) ? [...options.roots] : [];
+  const hasConfiguredRoots = Array.isArray(options.roots);
+  const defaultRoots = hasConfiguredRoots ? [...options.roots!] : [];
   const debounceMs =
     typeof options.watchDebounceMs === "number" && options.watchDebounceMs > 0
       ? options.watchDebounceMs
@@ -288,7 +302,7 @@ export function createClaudeMonitorFeedProvider(
         throw new Error(`Source '${sourceId}' is paged; use page('${sourceId}', query, ctx)`);
       }
 
-      const roots = resolveCtxRoots(ctx, defaultRoots);
+      const roots = resolveCtxRoots(ctx, defaultRoots, hasConfiguredRoots);
       const { generatedAt, nowMs } = resolveClockIsoAndMs(ctx);
       const data = readTelemetrySnapshot(roots, nowMs);
       const rows = sourceId === "monitor.sessions" ? data.sessions : data.quota;
@@ -314,7 +328,7 @@ export function createClaudeMonitorFeedProvider(
         throw new Error(`Source '${sourceId}' is snapshot; use snapshot('${sourceId}', ctx)`);
       }
 
-      const roots = resolveCtxRoots(ctx, defaultRoots);
+      const roots = resolveCtxRoots(ctx, defaultRoots, hasConfiguredRoots);
       const { generatedAt, nowMs } = resolveClockIsoAndMs(ctx);
       const data = readTelemetrySnapshot(roots, nowMs);
       const { rows, nextCursor } = applyPagedQuery(data.costBuckets, source, query);
@@ -335,7 +349,7 @@ export function createClaudeMonitorFeedProvider(
       if (typeof emit !== "function") {
         throw new TypeError("watch(emit, ctx) requires an emit callback");
       }
-      const roots = resolveCtxRoots(ctx, defaultRoots);
+      const roots = resolveCtxRoots(ctx, defaultRoots, hasConfiguredRoots);
       const { nowMs } = resolveClockIsoAndMs(ctx);
       let lastRevs = computeAllRevs(roots, nowMs);
       let closed = false;
