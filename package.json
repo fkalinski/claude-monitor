@@ -6,13 +6,24 @@
   "main": "src/index.tsx",
   "exports": {
     ".": "./src/index.tsx",
-    "./kernel": "./src/kernel/index.ts"
+    "./kernel": {
+      "types": "./dist/kernel/index.d.ts",
+      "default": "./dist/kernel/index.js"
+    }
   },
+  "files": [
+    "dist",
+    "src",
+    "architecture"
+  ],
   "scripts": {
+    "build": "tsc",
+    "prepack": "npm run build",
     "start": "tsx src/index.tsx",
     "dev": "tsx --watch src/index.tsx",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/*.test.ts && node --import tsx --test test/*.test.tsx"
+    "archspec:check": "node scripts/check-archspec.mjs",
+    "test": "npm run build && node --experimental-strip-types --test test/*.test.ts && node --import tsx --test test/*.test.tsx"
   },
   "keywords": [],
   "author": "",
