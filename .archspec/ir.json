@@ -242,6 +242,45 @@
       ]
     },
     {
+      "id": "cmon:feed",
+      "title": "Ring-1 Read-Only Feed Provider & Stdio Server (L1)",
+      "ring": "ring1",
+      "coordinates": {
+        "layer": "L1-runtime"
+      },
+      "platformRole": "adapter",
+      "stability": "stable",
+      "ownership": "confirmed",
+      "ownedAuthorities": [
+        "cmon-feed-provider",
+        "cmon-feed-stdio"
+      ],
+      "publicEntrypoints": [
+        "src/feed/index.ts"
+      ],
+      "allowedPeers": [
+        "cmon:kernel",
+        "cmon:kernel-shared"
+      ],
+      "purpose": "Zero-UI feed-provider@1 implementation and NDJSON stdio transport over ./kernel.",
+      "responsibilities": [
+        "Serve monitor.sessions, monitor.quota, and monitor.cost snapshots/pages and watch changes"
+      ],
+      "nonResponsibilities": [
+        "Importing React, Ink, TTY globals, TUI components, or re-deriving worktrees"
+      ],
+      "placements": [
+        {
+          "pattern": "src/feed/**",
+          "role": "source",
+          "lifecycle": "active",
+          "environments": [
+            "ts"
+          ]
+        }
+      ]
+    },
+    {
       "id": "cmon:components",
       "title": "Ink 5 / React 18 TUI Components (L2)",
       "ring": "ring2",
@@ -299,9 +338,10 @@
       "allowedPeers": [
         "cmon:components",
         "cmon:runtime",
+        "cmon:feed",
         "cmon:kernel-shared"
       ],
-      "purpose": "Parse CLI flags, patch stdout, and launch fullscreen Ink app.",
+      "purpose": "Parse CLI flags, dispatch feed --stdio without UI imports, or launch fullscreen Ink app.",
       "responsibilities": [
         "Bootstrap the TUI application"
       ],
@@ -406,6 +446,35 @@
       }
     },
     {
+      "id": "feed-inward-only",
+      "kind": "module-dependency",
+      "status": "validated",
+      "epistemicStatus": "HOLDS",
+      "costTier": "diff-ast-fast",
+      "severity": {
+        "development": "error",
+        "ci": "error",
+        "staged": "error"
+      },
+      "sourceScopes": [
+        "production",
+        "test",
+        "build",
+        "generated"
+      ],
+      "from": "cmon:feed",
+      "default": "deny",
+      "allow": [
+        "cmon:kernel",
+        "cmon:kernel-shared"
+      ],
+      "rationale": "src/feed/** may only depend on Ring-0 kernel and kernel-shared modules and never on components/, store, watcher, flicker-free, or index.tsx.",
+      "diagnostic": {
+        "whyNot": "src/feed/** may only depend on Ring-0 kernel and kernel-shared modules and never on components/, store, watcher, flicker-free, or index.tsx.",
+        "insteadDo": ""
+      }
+    },
+    {
       "id": "components-inward-only",
       "kind": "module-dependency",
       "status": "validated",
@@ -456,11 +525,12 @@
       "allow": [
         "cmon:components",
         "cmon:runtime",
+        "cmon:feed",
         "cmon:kernel-shared"
       ],
-      "rationale": "CLI entrypoint wires flicker-free stdout rendering and the root Ink App component.",
+      "rationale": "CLI entrypoint wires feed --stdio or flicker-free stdout rendering and the root Ink App component.",
       "diagnostic": {
-        "whyNot": "CLI entrypoint wires flicker-free stdout rendering and the root Ink App component.",
+        "whyNot": "CLI entrypoint wires feed --stdio or flicker-free stdout rendering and the root Ink App component.",
         "insteadDo": ""
       }
     },

@@ -21,8 +21,25 @@ afterEach(() => {
   disableFlickerFreeRendering();
 });
 
-function tick(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 25));
+async function waitForFrame(
+  lastFrame: () => string | undefined,
+  predicate: (frame: string) => boolean,
+  description: string,
+  timeoutMs = 2000
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const frame = lastFrame() ?? "";
+    if (predicate(frame)) {
+      // Allow React passive effects (Ink's useInput subscription) to flush before the next stdin write.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return lastFrame() ?? frame;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for ${description}. Last frame:\n${frame}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 function makeAgent(overrides: Partial<AgentState>): AgentState {
@@ -218,50 +235,83 @@ describe("claude-monitor Ring-2 TUI worktree monitoring & flicker-free rendering
       />
     );
 
-    await tick();
-    const initialOutput = lastFrame() ?? "";
+    const initialOutput = await waitForFrame(
+      lastFrame,
+      (frame) =>
+        /Main branch verification task/.test(frame) &&
+        /W1b telemetry kernel worktree task/.test(frame) &&
+        /\[wt:feat\/w1b-cmon\]/.test(frame),
+      "initial App render with worktree tags"
+    );
     assert.match(initialOutput, /Main branch verification task/);
     assert.match(initialOutput, /W1b telemetry kernel worktree task/);
     assert.match(initialOutput, /\[wt:feat\/w1b-cmon\]/);
 
     // Press 'w' to open WorktreeSelector
     stdin.write("w");
-    await tick();
-    assert.match(lastFrame() ?? "", /Select Worktree Filter/);
+    await waitForFrame(lastFrame, (frame) => /Select Worktree Filter/.test(frame), "WorktreeSelector open");
 
     // Navigate down twice to claude-monitor-w1b and select with Enter
     stdin.write("j");
-    await tick();
+    await waitForFrame(
+      lastFrame,
+      (frame) => /❯\s+claude-monitor \(master\)/.test(frame),
+      "WorktreeSelector cursor on claude-monitor"
+    );
     stdin.write("j");
-    await tick();
+    await waitForFrame(
+      lastFrame,
+      (frame) => /❯\s+claude-monitor-w1b \(feat\/w1b-cmon\)/.test(frame),
+      "WorktreeSelector cursor on claude-monitor-w1b"
+    );
     stdin.write("\r");
-    await tick();
-
-    const filteredOutput = lastFrame() ?? "";
+    const filteredOutput = await waitForFrame(
+      lastFrame,
+      (frame) => /wt:claude-monitor-w1b/.test(frame) && !/Main branch verification task/.test(frame),
+      "filtered worktree output"
+    );
     assert.doesNotMatch(filteredOutput, /Main branch verification task/);
     assert.match(filteredOutput, /W1b telemetry kernel worktree task/);
     assert.match(filteredOutput, /wt:claude-monitor-w1b/);
 
     // Press Enter to open DetailPanel and verify Git + Worktree metadata
     stdin.write("\r");
-    await tick();
-    const detailOutput = lastFrame() ?? "";
+    const detailOutput = await waitForFrame(
+      lastFrame,
+      (frame) => /Branch:\s+feat\/w1b-cmon/.test(frame) && /Worktree:\s+claude-monitor-w1b \(fa5835e\)/.test(frame),
+      "DetailPanel open with Git + Worktree metadata"
+    );
     assert.match(detailOutput, /Branch:\s+feat\/w1b-cmon/);
     assert.match(detailOutput, /Worktree:\s+claude-monitor-w1b \(fa5835e\)/);
 
     // Close detail panel with Esc, then verify 's' cycles through branch sort
     stdin.write("\x1B");
-    await tick();
-    for (let i = 0; i < 5; i++) {
+    await waitForFrame(
+      lastFrame,
+      (frame) => !/Branch:\s+feat\/w1b-cmon/.test(frame),
+      "DetailPanel closed"
+    );
+    for (const [label, pattern] of [
+      ["Tokens", /sort:Tokens\b/],
+      ["Activity", /sort:Activ/],
+      ["Cost", /sort:Cost\b/],
+      ["Errors", /sort:Errors\b/],
+      ["Branch", /sort:Branch\b/],
+    ] as const) {
       stdin.write("s");
-      await tick();
+      await waitForFrame(lastFrame, (frame) => pattern.test(frame), `sort:${label}`);
     }
     assert.match(lastFrame() ?? "", /sort:Branch/);
 
     // Esc clears active worktree filter when detail panel is closed
     stdin.write("\x1B");
-    await tick();
-    const restoredOutput = lastFrame() ?? "";
+    const restoredOutput = await waitForFrame(
+      lastFrame,
+      (frame) =>
+        /Main branch verification task/.test(frame) &&
+        /W1b telemetry kernel worktree task/.test(frame),
+      "restored output after clearing worktree filter"
+    );
     assert.match(restoredOutput, /Main branch verification task/);
     assert.match(restoredOutput, /W1b telemetry kernel worktree task/);
   });

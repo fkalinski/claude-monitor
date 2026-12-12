@@ -4,11 +4,18 @@
   "type": "module",
   "description": "Real-time Claude Code Agent Dashboard",
   "main": "src/index.tsx",
+  "bin": {
+    "claude-monitor": "./dist/index.js"
+  },
   "exports": {
     ".": "./src/index.tsx",
     "./kernel": {
       "types": "./dist/kernel/index.d.ts",
       "default": "./dist/kernel/index.js"
+    },
+    "./feed": {
+      "types": "./dist/feed/index.d.ts",
+      "default": "./dist/feed/index.js"
     }
   },
   "files": [
